@@ -29,7 +29,7 @@ def prune(root,keep=5,dry_run=False):
   removed.append(p.name);freed+=before.st_size
  return {'kept':[p.name for p in rows[:keep]],'removed':removed,'bytes_removed':freed,'dry_run':dry_run}
 
-def perform(cfg,*,at=None,deadline_seconds=900,keep=5):
+def perform(cfg,*,at=None,deadline_seconds=1800,keep=5):
  source_path=pathlib.Path(cfg['database']);root=source_path.parent/'backups';root.mkdir(mode=0o700,exist_ok=True)
  if root.is_symlink():raise ValueError('Backup root cannot be a symlink')
  with (root/'backup.lock').open('a') as lock:
@@ -41,6 +41,8 @@ def perform(cfg,*,at=None,deadline_seconds=900,keep=5):
    with contextlib.closing(sqlite3.connect(source_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=2)) as source,contextlib.closing(sqlite3.connect(temp)) as target:
     def progress(status,left,total):
      if time.monotonic()-started>deadline_seconds:raise TimeoutError('Backup deadline exceeded')
+    # Pin one read snapshot so concurrent ingest cannot restart the copy.
+    source.execute('BEGIN');source.execute('SELECT name FROM sqlite_master LIMIT 1').fetchall()
     source.backup(target,pages=256,progress=progress,sleep=.05)
     target.set_progress_handler(lambda:int(time.monotonic()-started>deadline_seconds),10000)
     if target.execute('PRAGMA quick_check(1)').fetchone()[0]!='ok':raise ValueError('Backup validation failed')

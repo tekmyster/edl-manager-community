@@ -11,3 +11,7 @@ The optional systemd service/timer examples live in `deploy/`. Adapt the account
 Existing blocks remain served when collection fails, as tested with isolated fixtures. Normal retention and allow/crawler rules still apply; no extension of block duration is introduced. New activity that never reaches Manager cannot be scored by Manager. Independent direct-source failover requires a separately implemented and validated ingestion path; this change does not claim one.
 
 Rollback: restore the prior backup script if required; disable the new health timer and remove its monitoring items/actions. Removing the monitor does not change EDL publication. Expired backup files cannot be restored by rolling code back.
+
+The backup pins a read snapshot while copying so continuous WAL ingestion can continue without restarting the copy. Its optional service drop-in caps total cgroup memory at 256 MiB (including charged file cache) and CPU at half of one CPU, with lower scheduling priority and a finite deadline.
+
+`deploy/preview_retention.py` bounds only disposable generation directories. It preserves the five newest generations, every symlink-pinned generation, and files younger than ten minutes so in-flight readers/builds remain safe. Unknown files, hardlinks, subdirectories and symlinks are not deleted. The timer drop-in changes housekeeping to every five minutes; it is optional and must be explicitly installed. The grace period can temporarily retain more than five generations.

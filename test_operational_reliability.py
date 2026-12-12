@@ -43,4 +43,29 @@ class Reliability(unittest.TestCase):
   at,d=self.good();d['db_ok']=False;d['publication_verified']=False;v=h.evaluate(d,at);self.assertEqual(v['db_ok'],0);self.assertEqual(v['source_data_ok'],0);self.assertEqual(v['publication_ok'],0)
  def test_stalled_running_state_is_not_healthy(self):
   at,d=self.good();d['ingest']={'status':'running','started':'2020-01-01T00:00:00+00:00'};self.assertEqual(h.evaluate(d,at)['ingest_ok'],0)
+ def test_online_backup_completes_while_wal_writes_continue(self):
+  import threading,unittest.mock
+  with tempfile.TemporaryDirectory() as t:
+   p=pathlib.Path(t)/'native.db';original=sqlite3.connect
+   with original(p) as d:d.execute('pragma journal_mode=wal');d.execute('create table marker(value)');d.execute('insert into marker values(0)');d.execute('create table payload(value)');d.execute('insert into payload values(zeroblob(1048576))')
+   stop=threading.Event();writes=[]
+   def writer():
+    with original(p,timeout=.1) as d:
+     while not stop.is_set():
+      d.execute('update marker set value=value+1');d.commit();writes.append(1);time.sleep(.001)
+   class Slow(sqlite3.Connection):
+    def backup(self,target,**kwargs):
+     progress=kwargs['progress'];kwargs['pages']=1
+     def step(*args):time.sleep(.001);progress(*args)
+     kwargs['progress']=step;return super().backup(target,**kwargs)
+   def connection(*args,**kwargs):kwargs['factory']=Slow;return original(*args,**kwargs)
+   thread=threading.Thread(target=writer);thread.start()
+   try:
+    with unittest.mock.patch.object(backup.sqlite3,'connect',side_effect=connection):result=backup.perform({'database':str(p)},deadline_seconds=3)
+   finally:stop.set();thread.join(3)
+   self.assertEqual(result['status'],'complete');self.assertGreater(len(writes),5)
+   dest=next((pathlib.Path(t)/'backups').glob('manager-*.sqlite3'))
+   with original(dest) as d:captured=d.execute('select value from marker').fetchone()[0]
+   with original(p) as d:current=d.execute('select value from marker').fetchone()[0]
+   self.assertLess(captured,current)
 if __name__=='__main__':unittest.main(verbosity=2)
