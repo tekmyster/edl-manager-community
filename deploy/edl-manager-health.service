@@ -1,0 +1,18 @@
+[Unit]
+Description=Independent EDL publication, source freshness and backup health
+[Service]
+Type=oneshot
+User=edl-manager
+Group=edl-manager
+Environment=EDL_CONFIG=/etc/edl-manager/config.json
+WorkingDirectory=/opt/edl-manager
+ExecStart=/opt/edl-manager/venv/bin/python /opt/edl-manager/operational_health.py
+RuntimeDirectory=edl-manager-health
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/run/edl-manager-health
+TimeoutStartSec=15
+MemoryMax=64M
+CPUQuota=10%
