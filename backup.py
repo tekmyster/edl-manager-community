@@ -44,10 +44,19 @@ def perform(cfg,*,at=None,deadline_seconds=1800,keep=5):
     def progress(status,left,total):
      if time.monotonic()-started>deadline_seconds:raise TimeoutError('Backup deadline exceeded')
     # Pin one read snapshot so concurrent ingest cannot restart the copy.
-    source.execute('BEGIN');source.execute('SELECT name FROM sqlite_master LIMIT 1').fetchall()
+    source.execute('BEGIN');expected_schema=source.execute('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name').fetchall()
     source.backup(target,pages=256,progress=progress,sleep=.05)
+    # Release the live WAL read snapshot immediately after copying, before validating the copy.
+    source.close()
     target.set_progress_handler(lambda:int(time.monotonic()-started>deadline_seconds),10000)
-    if target.execute('PRAGMA quick_check(1)').fetchone()[0]!='ok':raise ValueError('Backup validation failed')
+    if target.execute('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name').fetchall()!=expected_schema:raise ValueError('Backup schema mismatch')
+    checked=[];tables={row[1] for row in expected_schema if row[0]=='table'}
+    for table in ('users','rules','block_retention'):
+     if table in tables:
+      if target.execute("PRAGMA integrity_check('"+table+"')").fetchone()[0]!='ok':raise ValueError('Backup policy-table validation failed')
+      checked.append(table)
+    if target.execute('PRAGMA page_count').fetchone()[0]*target.execute('PRAGMA page_size').fetchone()[0]!=temp.stat().st_size:raise ValueError('Incomplete backup page extent')
+    if target.execute('PRAGMA journal_mode=DELETE').fetchone()[0]!='delete':raise ValueError('Backup must be self-contained')
    if not valid(temp):raise ValueError('Backup file validation failed')
    temp.chmod(0o600)
    with temp.open('rb') as f:os.fsync(f.fileno())
@@ -55,7 +64,7 @@ def perform(cfg,*,at=None,deadline_seconds=1800,keep=5):
    fd=os.open(root,os.O_RDONLY)
    try:os.fsync(fd)
    finally:os.close(fd)
-   return {'status':'complete','bytes':dest.stat().st_size,'retention':prune(root,keep)}
+   return {'status':'complete','bytes':dest.stat().st_size,'retention':prune(root,keep),'validation':{'online_sqlite_backup_completed':True,'schema_parity':True,'critical_tables_checked':checked,'full_database_scan':False}}
   finally:
    if temp.exists():temp.unlink()
 

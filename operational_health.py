@@ -17,13 +17,36 @@ def evaluate(data,at):
   # An in-flight status is normal only while its start remains bounded.
   running=state.get('status')=='running' and age(state.get('started'),at)<=limit
   r[label+'_ok']=int(running or (state.get('status') in ('ok','partial','publication_pending') and r[label+'_age_seconds']<=limit))
- r['native_event_age_seconds']=age(data.get('latest_native_seen'),at);r['source_data_ok']=int(r['db_ok'] and r['native_event_age_seconds']<=900)
+ r['native_event_age_seconds']=age(data.get('latest_native_seen'),at);r['source_alert_age_seconds']=age(data.get('latest_source_alert'),at);r['source_data_ok']=int(data.get('source_probe_ok',False) and r['source_alert_age_seconds']<=900)
  r['backup_age_seconds']=max(0,int(at-data['backup_mtime'])) if data.get('backup_mtime') else MISSING
  r['backup_ok']=int(r['backup_age_seconds']<=48*3600 and not data.get('backup_service_failed',False))
  r['overall_ok']=int(all(r[k] for k in ['db_ok','application_ok','publication_ok','ingest_ok','worker_ok','source_data_ok','backup_ok','disk_ok']))
- r['source_freshness_scope']='Latest non-Palo native evidence in a bounded 512-row time-index sample; source silence is degraded visibility, never proof of benign traffic or complete per-source coverage.'
+ r['source_freshness_scope']='Latest normalized source alert arrival in Wazuh, including nonqualifying activity; one bounded timestamp-only query over at most two daily partitions. Native qualifying-event age is informational. This is not complete per-source coverage.'
  r['failures']=[k.removesuffix('_ok') for k in ['db_ok','application_ok','publication_ok','ingest_ok','worker_ok','source_data_ok','backup_ok','disk_ok'] if not r[k]]
  return r
+
+def latest_source_alert(cfg,at):
+ import requests,ssl
+ from requests.adapters import HTTPAdapter
+ # Match the existing collector's pinned private-CA TLS policy; CA and hostname checks stay enabled.
+ ctx=ssl.create_default_context(cafile=cfg['index_ca']);ctx.verify_flags&=~ssl.VERIFY_X509_STRICT
+ class TLS(HTTPAdapter):
+  def init_poolmanager(self,*a,**kw):kw['ssl_context']=ctx;return super().init_poolmanager(*a,**kw)
+  def build_connection_pool_key_attributes(self,request,verify,cert=None):
+   host,kw=super().build_connection_pool_key_attributes(request,verify,cert);kw['ssl_context']=ctx;return host,kw
+ end=dt.datetime.fromtimestamp(at,dt.timezone.utc);start=end-dt.timedelta(hours=24)
+ indices=','.join('wazuh-alerts-*'+v.strftime('%Y.%m.%d') for v in [start,end])
+ query={'size':1,'track_total_hits':False,'timeout':'1s','sort':[{'timestamp':'desc'}],'_source':['timestamp'],'query':{'bool':{'filter':[{'exists':{'field':'data.edl_source'}},{'range':{'timestamp':{'gte':start.isoformat(),'lte':end.isoformat()}}}]}}}
+ with requests.Session() as session:
+  session.auth=(cfg['index_user'],cfg['index_password']);session.verify=cfg['index_ca'];session.mount(cfg['index_url'],TLS())
+  with session.post(cfg['index_url']+'/'+indices+'/_search?ignore_unavailable=true&allow_no_indices=true&allow_partial_search_results=false',json=query,timeout=(1,3),stream=True) as response:
+   response.raise_for_status();body=response.raw.read(65537)
+   if len(body)>65536:raise ValueError('Health response bound exceeded')
+   value=json.loads(body)
+ if value.get('timed_out') or value.get('_shards',{}).get('failed') or not value.get('_shards',{}).get('total'):raise ValueError('Incomplete source flow observation')
+ hits=value.get('hits',{}).get('hits')
+ if not isinstance(hits,list) or len(hits)>1:raise ValueError('Invalid source flow observation')
+ return hits[0]['_source']['timestamp'] if hits else None
 
 def collect(cfg,at=None):
  at=time.time() if at is None else at;dbpath=pathlib.Path(cfg['database']);out=pathlib.Path(cfg['output']);d={'db_ok':False};start=time.monotonic()
@@ -51,8 +74,11 @@ def collect(cfg,at=None):
  except (OSError,subprocess.SubprocessError):d['backup_service_failed']=True
  try:d['application_active']=subprocess.run(['systemctl','is-active','edl-manager.service'],capture_output=True,text=True,timeout=3).stdout.strip()=='active'
  except (OSError,subprocess.SubprocessError):d['application_active']=False
+ try:d['latest_source_alert']=latest_source_alert(cfg,at);d['source_probe_ok']=True
+ except Exception as exc:d['source_probe_ok']=False;d['source_probe_error']=type(exc).__name__
  result=evaluate(d,at)
  if 'database_error' in d:result['database_error']=d['database_error']
+ if 'source_probe_error' in d:result['source_probe_error']=d['source_probe_error']
  return result
 
 def main():
