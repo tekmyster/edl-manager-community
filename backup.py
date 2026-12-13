@@ -1,5 +1,5 @@
 """Atomic online SQLite backup; preserve five successful daily versions."""
-import contextlib,datetime as dt,fcntl,json,os,pathlib,re,sqlite3,time,uuid,stat
+import contextlib,datetime as dt,errno,fcntl,shutil,json,os,pathlib,re,sqlite3,time,uuid,stat
 NAME=re.compile(r"manager-[0-9]{8}\.sqlite3")
 def valid(path):
  try:
@@ -38,6 +38,8 @@ def perform(cfg,*,at=None,deadline_seconds=1800,keep=5):
   try:
    # An already complete daily version is immutable; no duplicate copy on retries.
    if dest.exists() and valid(dest):return {'status':'already_complete','retention':prune(root,keep)}
+   size=source_path.stat().st_size;required=size+max(512*1024**2,size//20)
+   if shutil.disk_usage(root).free<required:raise OSError(errno.ENOSPC,'Insufficient spare space for a safe temporary backup')
    with contextlib.closing(sqlite3.connect(source_path.resolve().as_uri()+'?mode=ro',uri=True,timeout=2)) as source,contextlib.closing(sqlite3.connect(temp)) as target:
     def progress(status,left,total):
      if time.monotonic()-started>deadline_seconds:raise TimeoutError('Backup deadline exceeded')

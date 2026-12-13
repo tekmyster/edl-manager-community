@@ -10,7 +10,7 @@ def age(value,at):
  except (ValueError,TypeError,AttributeError):return MISSING
 
 def evaluate(data,at):
- r={'checked_at_unix':int(at),'db_ok':int(data.get('db_ok',False)),'publication_ok':0,'ingest_ok':0,'worker_ok':0,'source_data_ok':0,'backup_ok':0,'disk_ok':int(data.get('disk_free_bytes',0)>max(5*1024**3,data.get('disk_total_bytes',0)*.05))}
+ r={'checked_at_unix':int(at),'db_ok':int(data.get('db_ok',False)),'application_ok':int(data.get('application_active',False)),'publication_ok':0,'ingest_ok':0,'worker_ok':0,'source_data_ok':0,'backup_ok':0,'disk_ok':int(data.get('disk_free_bytes',0)>max(5*1024**3,data.get('disk_total_bytes',0)*.05))}
  r['publication_age_seconds']=age(data.get('generation_created'),at);r['publication_ok']=int(data.get('publication_verified',False) and r['publication_age_seconds']<=900)
  for label,limit in [('ingest',600),('worker',1200)]:
   state=data.get(label,{}) or {};r[label+'_age_seconds']=age(state.get('completed'),at)
@@ -20,9 +20,9 @@ def evaluate(data,at):
  r['native_event_age_seconds']=age(data.get('latest_native_seen'),at);r['source_data_ok']=int(r['db_ok'] and r['native_event_age_seconds']<=900)
  r['backup_age_seconds']=max(0,int(at-data['backup_mtime'])) if data.get('backup_mtime') else MISSING
  r['backup_ok']=int(r['backup_age_seconds']<=48*3600 and not data.get('backup_service_failed',False))
- r['overall_ok']=int(all(r[k] for k in ['db_ok','publication_ok','ingest_ok','worker_ok','source_data_ok','backup_ok','disk_ok']))
+ r['overall_ok']=int(all(r[k] for k in ['db_ok','application_ok','publication_ok','ingest_ok','worker_ok','source_data_ok','backup_ok','disk_ok']))
  r['source_freshness_scope']='Latest non-Palo native evidence in a bounded 512-row time-index sample; source silence is degraded visibility, never proof of benign traffic or complete per-source coverage.'
- r['failures']=[k.removesuffix('_ok') for k in ['db_ok','publication_ok','ingest_ok','worker_ok','source_data_ok','backup_ok','disk_ok'] if not r[k]]
+ r['failures']=[k.removesuffix('_ok') for k in ['db_ok','application_ok','publication_ok','ingest_ok','worker_ok','source_data_ok','backup_ok','disk_ok'] if not r[k]]
  return r
 
 def collect(cfg,at=None):
@@ -49,6 +49,8 @@ def collect(cfg,at=None):
  except OSError:pass
  try:d['backup_service_failed']=subprocess.run(['systemctl','is-failed','edl-manager-backup.service'],capture_output=True,text=True,timeout=3).stdout.strip()=='failed'
  except (OSError,subprocess.SubprocessError):d['backup_service_failed']=True
+ try:d['application_active']=subprocess.run(['systemctl','is-active','edl-manager.service'],capture_output=True,text=True,timeout=3).stdout.strip()=='active'
+ except (OSError,subprocess.SubprocessError):d['application_active']=False
  result=evaluate(d,at)
  if 'database_error' in d:result['database_error']=d['database_error']
  return result

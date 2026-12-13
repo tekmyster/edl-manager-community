@@ -1,0 +1,16 @@
+[Unit]
+Description=Bound derived EDL publisher snapshots
+[Service]
+Type=oneshot
+Environment=EDL_RETENTION_ROOT=/var/www/edl-publisher
+Environment=EDL_RETENTION_RUNTIME=/run/edl-publisher-retention
+ExecStart=/usr/bin/python3 /usr/local/sbin/edl-publisher-retention.py
+RuntimeDirectory=edl-publisher-retention
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/www/edl-publisher /run/edl-publisher-retention
+CPUQuota=25%
+MemoryMax=64M
+TimeoutStartSec=5min

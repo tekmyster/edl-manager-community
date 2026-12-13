@@ -1,0 +1,8 @@
+[Unit]
+Description=Five-minute EDL publisher snapshot retention
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

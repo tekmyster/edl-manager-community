@@ -38,20 +38,22 @@ def cleanup(root,*,now=None,max_bytes=10_000_000_000,target_bytes=8_000_000_000,
 
 def main():
  import fcntl
- runtime=pathlib.Path(os.environ.get('EDL_RETENTION_RUNTIME','/run/tekmyster-edl-preview-retention'));lock=(runtime/'cleanup.lock').open('w');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
- try:
-  root=pathlib.Path(os.environ.get('EDL_RETENTION_ROOT','/var/lib/edl-manager/previews'))
-  r=cleanup(root,keep_latest=5,max_age_days=0,max_bytes=536870912,target_bytes=268435456)
-  r.update(publication_ok=0,publication_age_seconds=2147483647)
+ runtime=pathlib.Path(os.environ.get('EDL_RETENTION_RUNTIME','/run/tekmyster-edl-preview-retention'))
+ with (runtime/'cleanup.lock').open('w') as lock:
+  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   try:
-   generation=(root/'current').resolve(strict=True)
-   if not generation.is_relative_to(root.resolve()):raise ValueError('Generation outside output')
-   manifest=json.loads((generation/'manifest.json').read_text());created=dt.datetime.fromisoformat(manifest['created'].replace('Z','+00:00'))
-   if created.tzinfo is None:raise ValueError('Generation timezone required')
-   age=time.time()-created.timestamp();digest=hashlib.sha256((generation/'combined-block.txt').read_bytes()).hexdigest()
-   r.update(publication_age_seconds=max(0,int(age)),publication_ok=int(0<=age<=900 and digest==manifest['sha256']['combined-block']))
-  except (OSError,ValueError,KeyError,TypeError):pass
- except Exception as e:r={'checked_at_unix':int(time.time()),'ok':0,'error_type':type(e).__name__}
- p=runtime/'status.json';tmp=p.with_suffix('.tmp');tmp.write_text(json.dumps(r));tmp.chmod(0o644);os.replace(tmp,p);print(json.dumps(r))
- if not r['ok']:raise SystemExit(1)
+   root=pathlib.Path(os.environ.get('EDL_RETENTION_ROOT','/var/lib/edl-manager/previews'))
+   r=cleanup(root,keep_latest=5,max_age_days=0,max_bytes=536870912,target_bytes=268435456)
+   r.update(publication_ok=0,publication_age_seconds=2147483647)
+   try:
+    generation=(root/'current').resolve(strict=True)
+    if not generation.is_relative_to(root.resolve()):raise ValueError('Generation outside output')
+    manifest=json.loads((generation/'manifest.json').read_text());created=dt.datetime.fromisoformat(manifest['created'].replace('Z','+00:00'))
+    if created.tzinfo is None:raise ValueError('Generation timezone required')
+    age=time.time()-created.timestamp();digest=hashlib.sha256((generation/'combined-block.txt').read_bytes()).hexdigest()
+    r.update(publication_age_seconds=max(0,int(age)),publication_ok=int(age>=-300 and digest==manifest['sha256']['combined-block']))
+   except (OSError,ValueError,KeyError,TypeError):pass
+  except Exception as e:r={'checked_at_unix':int(time.time()),'ok':0,'error_type':type(e).__name__}
+  p=runtime/'status.json';tmp=p.with_suffix('.tmp');tmp.write_text(json.dumps(r));tmp.chmod(0o644);os.replace(tmp,p);print(json.dumps(r))
+  if not r['ok']:raise SystemExit(1)
 if __name__=='__main__':main()

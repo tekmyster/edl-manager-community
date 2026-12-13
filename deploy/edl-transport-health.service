@@ -1,0 +1,16 @@
+[Unit]
+Description=Independent validated EDL transport health
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/edl-manager-publisher
+ExecStart=/usr/bin/python3 /opt/edl-manager-publisher/transport_health.py
+RuntimeDirectory=edl-transport-health
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/run/edl-transport-health
+CapabilityBoundingSet=
+MemoryMax=32M
+CPUQuota=5%
+TimeoutStartSec=15

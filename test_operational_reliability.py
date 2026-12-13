@@ -1,19 +1,27 @@
 import pathlib,tempfile,sqlite3,datetime as dt,json,unittest,os,time
 import backup,operational_health as h
+from contextlib import contextmanager
+_fixture_connect=sqlite3.connect
+@contextmanager
+def database(*args,**kwargs):
+ d=_fixture_connect(*args,**kwargs)
+ try:
+  with d:yield d
+ finally:d.close()
 class Reliability(unittest.TestCase):
  def test_success_atomic_backup_preserves_rows(self):
   with tempfile.TemporaryDirectory() as t:
    p=pathlib.Path(t)/'native.db'
-   with sqlite3.connect(p) as d:d.execute('create table marker(value)');d.execute("insert into marker values('preserve')")
+   with database(p) as d:d.execute('create table marker(value)');d.execute("insert into marker values('preserve')")
    x=backup.perform({'database':str(p)},at=dt.datetime(2026,12,12,tzinfo=dt.timezone.utc));self.assertEqual(x['status'],'complete')
    out=pathlib.Path(t)/'backups/manager-20261212.sqlite3'
-   with sqlite3.connect(out) as d:self.assertEqual(d.execute('select value from marker').fetchone()[0],'preserve');self.assertEqual(d.execute('pragma quick_check').fetchone()[0],'ok')
+   with database(out) as d:self.assertEqual(d.execute('select value from marker').fetchone()[0],'preserve');self.assertEqual(d.execute('pragma quick_check').fetchone()[0],'ok')
    before=out.stat().st_mtime_ns;self.assertEqual(backup.perform({'database':str(p)},at=dt.datetime(2026,12,12,tzinfo=dt.timezone.utc))['status'],'already_complete');self.assertEqual(out.stat().st_mtime_ns,before)
  def test_retention_keeps_five_good_versions_and_unrecognized_evidence(self):
   with tempfile.TemporaryDirectory() as t:
    root=pathlib.Path(t)
    for n in range(1,9):
-    with sqlite3.connect(root/f'manager-202612{n:02}.sqlite3') as d:d.execute('create table marker(x)')
+    with database(root/f'manager-202612{n:02}.sqlite3') as d:d.execute('create table marker(x)')
    (root/'manager-20261209.sqlite3').touch();(root/'foreign.sqlite3').write_text('preserve')
    os.symlink(root/'manager-20261208.sqlite3',root/'manager-20261210.sqlite3')
    x=backup.prune(root,dry_run=True);self.assertEqual(len(x['removed']),3);self.assertTrue((root/'manager-20261201.sqlite3').exists())
@@ -26,11 +34,11 @@ class Reliability(unittest.TestCase):
  def test_deadline_aborts_and_preserves_existing_backup(self):
   with tempfile.TemporaryDirectory() as t:
    p=pathlib.Path(t)/'native.db'
-   with sqlite3.connect(p) as d:d.execute('create table marker(value)')
+   with database(p) as d:d.execute('create table marker(value)')
    with self.assertRaises(TimeoutError):backup.perform({'database':str(p)},deadline_seconds=-1)
    self.assertFalse(any((pathlib.Path(t)/'backups').glob('manager-*.sqlite3')))
  def good(self):
-  at=1800000000;iso=dt.datetime.fromtimestamp(at-10,dt.timezone.utc).isoformat();return at,{'db_ok':True,'disk_free_bytes':20*1024**3,'disk_total_bytes':100*1024**3,'generation_created':iso,'publication_verified':True,'ingest':{'status':'partial','completed':iso},'worker':{'status':'ok','completed':iso},'latest_native_seen':iso,'backup_mtime':at-86400,'backup_service_failed':False}
+  at=1800000000;iso=dt.datetime.fromtimestamp(at-10,dt.timezone.utc).isoformat();return at,{'db_ok':True,'application_active':True,'disk_free_bytes':20*1024**3,'disk_total_bytes':100*1024**3,'generation_created':iso,'publication_verified':True,'ingest':{'status':'partial','completed':iso},'worker':{'status':'ok','completed':iso},'latest_native_seen':iso,'backup_mtime':at-86400,'backup_service_failed':False}
  def test_partial_coverage_is_not_falsely_failed(self):
   at,d=self.good();self.assertEqual(h.evaluate(d,at)['overall_ok'],1)
  def test_live_worker_and_fresh_output_do_not_hide_stale_source(self):
@@ -47,10 +55,10 @@ class Reliability(unittest.TestCase):
   import threading,unittest.mock
   with tempfile.TemporaryDirectory() as t:
    p=pathlib.Path(t)/'native.db';original=sqlite3.connect
-   with original(p) as d:d.execute('pragma journal_mode=wal');d.execute('create table marker(value)');d.execute('insert into marker values(0)');d.execute('create table payload(value)');d.execute('insert into payload values(zeroblob(1048576))')
+   with database(p) as d:d.execute('pragma journal_mode=wal');d.execute('create table marker(value)');d.execute('insert into marker values(0)');d.execute('create table payload(value)');d.execute('insert into payload values(zeroblob(1048576))')
    stop=threading.Event();writes=[]
    def writer():
-    with original(p,timeout=.1) as d:
+    with database(p,timeout=.1) as d:
      while not stop.is_set():
       d.execute('update marker set value=value+1');d.commit();writes.append(1);time.sleep(.001)
    class Slow(sqlite3.Connection):
@@ -65,7 +73,17 @@ class Reliability(unittest.TestCase):
    finally:stop.set();thread.join(3)
    self.assertEqual(result['status'],'complete');self.assertGreater(len(writes),5)
    dest=next((pathlib.Path(t)/'backups').glob('manager-*.sqlite3'))
-   with original(dest) as d:captured=d.execute('select value from marker').fetchone()[0]
-   with original(p) as d:current=d.execute('select value from marker').fetchone()[0]
+   with database(dest) as d:captured=d.execute('select value from marker').fetchone()[0]
+   with database(p) as d:current=d.execute('select value from marker').fetchone()[0]
    self.assertLess(captured,current)
+ def test_low_disk_space_refuses_copy_without_touching_previous_data(self):
+  import unittest.mock,types
+  with tempfile.TemporaryDirectory() as t:
+   p=pathlib.Path(t)/'native.db'
+   with database(p) as d:d.execute('create table marker(value)')
+   with unittest.mock.patch.object(backup.shutil,'disk_usage',return_value=types.SimpleNamespace(free=0)):
+    with self.assertRaises(OSError):backup.perform({'database':str(p)})
+   self.assertFalse(any((pathlib.Path(t)/'backups').glob('*.partial')));self.assertFalse(any((pathlib.Path(t)/'backups').glob('manager-*.sqlite3')))
+ def test_dead_application_is_reported_even_if_background_publication_is_fresh(self):
+  at,d=self.good();d['application_active']=False;v=h.evaluate(d,at);self.assertEqual(v['application_ok'],0);self.assertEqual(v['publication_ok'],1);self.assertEqual(v['overall_ok'],0)
 if __name__=='__main__':unittest.main(verbosity=2)
